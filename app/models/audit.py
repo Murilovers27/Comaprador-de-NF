@@ -21,9 +21,41 @@ class AuditRow:
 
 @dataclass
 class AuditResult:
-    total_txt: int
-    na_base: int
+    total: int  # documentos conferidos (os do .txt, ou os da planilha base)
+    ok: int  # os que passaram na conferência
     faltantes: list[AuditRow] = field(default_factory=list)
+
+
+# Situação de uma NF da planilha base que NÃO tem arquivo no SharePoint
+SEM_ARQUIVO = "Na planilha, sem arquivo no SharePoint"
+SEM_ARQUIVO_FORA_SAP = "Na planilha, sem arquivo no SharePoint e fora do SAP (conferir digitação)"
+
+
+def _sap_index(report: SapReport | None) -> dict[str, tuple[str, str]]:
+    """NF -> (mês MM/AAAA, remessa) pelo relatório SAP."""
+    index: dict[str, tuple[str, str]] = {}
+    if report is not None:
+        for r in report.rows:
+            mes, rem = index.get(r.nf, (f"{r.data.month:02d}/{r.data.year}", ""))
+            index[r.nf] = (mes, rem or r.remessa)
+    return index
+
+
+def audit_base_in_txt(
+    sharepoint_nfs: set[str],
+    base: dict[str, set[str]],
+    report: SapReport | None = None,
+) -> AuditResult:
+    """Caminho inverso: NFs lançadas na planilha base que não têm arquivo no SharePoint."""
+    index = _sap_index(report)
+    faltantes: list[AuditRow] = []
+    for nf in sorted(base, key=int):
+        if nf in sharepoint_nfs:
+            continue
+        mes = index.get(nf, ("", ""))[0]
+        situacao = SEM_ARQUIVO if mes else SEM_ARQUIVO_FORA_SAP
+        faltantes.append(AuditRow(nf, situacao, ", ".join(sorted(base[nf])), mes))
+    return AuditResult(len(base), len(base) - len(faltantes), faltantes)
 
 
 def audit_txt_in_base(
@@ -31,11 +63,7 @@ def audit_txt_in_base(
     base: dict[str, set[str]],
     report: SapReport | None = None,
 ) -> AuditResult:
-    index: dict[str, tuple[str, str]] = {}  # NF -> (mês, remessa)
-    if report is not None:
-        for r in report.rows:
-            mes, rem = index.get(r.nf, (f"{r.data.month:02d}/{r.data.year}", ""))
-            index[r.nf] = (mes, rem or r.remessa)
+    index = _sap_index(report)
     faltantes: list[AuditRow] = []
     for nf in sorted(sharepoint_nfs, key=int):
         if nf in base:

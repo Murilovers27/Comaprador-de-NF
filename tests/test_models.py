@@ -170,6 +170,35 @@ def test_audit_txt_in_base(tmp_path):
     ])
     rep = read_sap(str(p))
     res = audit_txt_in_base({"1", "2", "3", "99"}, {"1": {"11"}}, rep)
-    assert (res.total_txt, res.na_base) == (4, 1)
+    assert (res.total, res.ok) == (4, 1)
     assert [(r.nf, r.situacao) for r in res.faltantes] == [("2", PODE_LANCAR), ("3", SEM_REMESSA), ("99", FORA_DO_SAP)]
     assert res.faltantes[0].remessa == "22" and res.faltantes[0].mes == "05/2026"
+
+
+def test_read_folder_nfs(tmp_path):
+    from app.models.sharepoint_list import read_folder_nfs
+
+    (tmp_path / "2026" / "maio").mkdir(parents=True)
+    for rel in ["51411.pdf", "51412-1.PDF", "2026/51413.pdf", "2026/maio/51414.jpg",
+                "relatorio_2026.xlsx", "~$51415.pdf", "leia-me.txt", "sem numero.pdf"]:
+        (tmp_path / rel).write_bytes(b"x")
+    assert read_folder_nfs(str(tmp_path)) == {"51411", "51412", "51413", "51414"}
+    assert read_folder_nfs(str(tmp_path), recursive=False) == {"51411", "51412"}
+    with pytest.raises(ReportError, match="pasta"):
+        read_folder_nfs(str(tmp_path / "nao_existe"))
+
+
+def test_audit_base_in_txt(tmp_path):
+    from app.models.audit import SEM_ARQUIVO, SEM_ARQUIVO_FORA_SAP, audit_base_in_txt
+
+    p = tmp_path / "s.xlsx"
+    make_sap(p, [
+        ["1", "10", datetime(2026, 5, 5), "000000001", "u", "0000000011"],
+        ["2", "10", datetime(2026, 5, 5), "000000002", "u", "0000000022"],
+    ])
+    rep = read_sap(str(p))
+    base = {"1": {"11"}, "2": {"22"}, "777": {"5", "6"}}
+    res = audit_base_in_txt({"1"}, base, rep)  # SharePoint só tem a NF 1
+    assert (res.total, res.ok) == (3, 1)
+    assert [(r.nf, r.situacao) for r in res.faltantes] == [("2", SEM_ARQUIVO), ("777", SEM_ARQUIVO_FORA_SAP)]
+    assert res.faltantes[0].mes == "05/2026" and res.faltantes[1].remessa == "5, 6"

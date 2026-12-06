@@ -68,5 +68,6 @@ QFrame#statCard {{ background: {BEGE}; border: 1px solid {BEGE_ESCURO}; border-r
 QLabel#statValue {{ color: {BORDO}; font-size: 22pt; font-weight: 700; }}
 QLabel#statTitle {{ color: {TEXTO_SUAVE}; }}
 
+QStatusBar {{ background: {BEGE_ESCURO}; color: {BORDO}; }}
 QToolTip {{ background: {BORDO_ESCURO}; color: {BEGE_CLARO}; border: none; padding: 4px; }}
 """

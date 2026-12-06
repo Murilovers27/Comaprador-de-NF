@@ -6,6 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -32,7 +33,13 @@ from .widgets import MonthTile, StatCard
 ICON_PATH = Path(__file__).resolve().parents[2] / "assets" / "icon.png"
 
 
-def _card(title: str, button: QPushButton, info: QLabel, extra: QPushButton | None = None) -> QFrame:
+def _card(
+    title: str,
+    button: QPushButton,
+    info: QLabel,
+    extra: QPushButton | None = None,
+    second_row: list[QPushButton] | None = None,
+) -> QFrame:
     frame = QFrame()
     frame.setObjectName("card")
     lay = QVBoxLayout(frame)
@@ -48,6 +55,11 @@ def _card(title: str, button: QPushButton, info: QLabel, extra: QPushButton | No
         row.addWidget(extra)
     lay.addWidget(t)
     lay.addLayout(row)
+    if second_row:
+        row2 = QHBoxLayout()
+        for b in second_row:
+            row2.addWidget(b, 1)
+        lay.addLayout(row2)
     lay.addWidget(info)
     return frame
 
@@ -69,10 +81,15 @@ class MainWindow(QMainWindow):
     base_cleared = Signal()
     sap_cleared = Signal()
     txt_cleared = Signal()
+    folder_selected = Signal(str)  # pasta do SharePoint (sincronizada/rede)
+    folder_refresh_requested = Signal()
+    start_dir = ""  # última pasta usada; o controller preenche
     compare_requested = Signal(int, int)  # ano, mês
     export_requested = Signal(str)  # caminho de saída
     year_changed = Signal(int)
-    audit_requested = Signal()
+    audit_requested = Signal()  # SharePoint -> planilha base
+    audit_inverse_requested = Signal()  # planilha base -> SharePoint
+    copy_requested = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -125,17 +142,22 @@ class MainWindow(QMainWindow):
         return header
 
     def _build_files_panel(self) -> QWidget:
-        self.btn_sap = QPushButton("Carregar relatório SAP (.xlsx)")
+        self.btn_sap = QPushButton("SAP")
         self.btn_sap_clear = QPushButton("Remover")
         self.btn_sap_clear.setObjectName("secondary")
         self.btn_sap_clear.setEnabled(False)
         self.lbl_sap = QLabel("Nenhum arquivo carregado")
-        self.btn_txt = QPushButton("Carregar lista do SharePoint (.txt)")
+        self.btn_txt = QPushButton("Lista .txt")
+        self.btn_folder = QPushButton("SharePoint")
+        self.btn_folder_refresh = QPushButton("Atualizar")
+        self.btn_folder_refresh.setObjectName("secondary")
+        self.btn_folder_refresh.setEnabled(False)
+        self.btn_folder_refresh.setToolTip("Lê a pasta de novo (use depois que novas NFs forem digitalizadas)")
         self.btn_txt_clear = QPushButton("Remover")
         self.btn_txt_clear.setObjectName("secondary")
         self.btn_txt_clear.setEnabled(False)
         self.lbl_txt = QLabel("Nenhum arquivo carregado")
-        self.btn_base = QPushButton("Carregar planilha base")
+        self.btn_base = QPushButton("Planilha base")
         self.btn_base_clear = QPushButton("Remover")
         self.btn_base_clear.setObjectName("secondary")
         self.btn_base_clear.setEnabled(False)
@@ -147,14 +169,17 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
         lay.addWidget(_card("1 · Relatório SAP", self.btn_sap, self.lbl_sap, self.btn_sap_clear))
-        lay.addWidget(_card("2 · Lista do SharePoint", self.btn_txt, self.lbl_txt, self.btn_txt_clear))
-        lay.addWidget(_card("3 · Planilha base (mãe)", self.btn_base, self.lbl_base, self.btn_base_clear))
+        lay.addWidget(_card("2 · NFs expedidas", self.btn_folder, self.lbl_txt, self.btn_txt_clear,
+                            [self.btn_txt, self.btn_folder_refresh]))
+        lay.addWidget(_card("3 · Planilha mãe", self.btn_base, self.lbl_base, self.btn_base_clear))
         lay.addStretch(1)
 
         self.btn_sap.clicked.connect(self._pick_sap)
         self.btn_txt.clicked.connect(self._pick_txt)
         self.btn_base.clicked.connect(self._pick_base)
         self.btn_base_clear.clicked.connect(self.base_cleared.emit)
+        self.btn_folder.clicked.connect(self._pick_folder)
+        self.btn_folder_refresh.clicked.connect(self.folder_refresh_requested.emit)
         self.btn_sap_clear.clicked.connect(self.sap_cleared.emit)
         self.btn_txt_clear.clicked.connect(self.txt_cleared.emit)
         return panel
@@ -223,8 +248,15 @@ class MainWindow(QMainWindow):
         self.lbl_summary.setWordWrap(True)
         self.lbl_summary.setVisible(False)
         self.table = _table(["NF", "Remessa"])
-        self.btn_export = QPushButton("Exportar .xlsx")
+        self.btn_export = QPushButton("Exportar")
         self.btn_export.setEnabled(False)
+        self.btn_copy = QPushButton("Copiar")
+        self.btn_copy.setObjectName("secondary")
+        self.btn_copy.setEnabled(False)
+        self.btn_copy.setToolTip("Copia NF e Remessa (sem cabeçalho) para colar direto na planilha mãe")
+        actions = QHBoxLayout()
+        actions.addWidget(self.btn_copy, 1)
+        actions.addWidget(self.btn_export, 1)
 
         row = QHBoxLayout()
         row.addWidget(QLabel("Mês:"))
@@ -238,21 +270,28 @@ class MainWindow(QMainWindow):
         lay.addLayout(row)
         lay.addWidget(self.lbl_summary)
         lay.addWidget(self.table, 1)
-        lay.addWidget(self.btn_export)
+        lay.addLayout(actions)
 
+        self.btn_copy.clicked.connect(self.copy_requested.emit)
         self.btn_compare.clicked.connect(self._emit_compare)
         self.btn_export.clicked.connect(self._pick_export)
         return w
 
     def _build_audit_tab(self) -> QWidget:
         info = QLabel(
-            "Caminho inverso: confere se todo documento do .txt do SharePoint (expedição confirmada) "
-            "já está na planilha base. O que faltar aparece abaixo, com a situação no SAP."
+            "SharePoint → Planilha: todo documento expedido (SharePoint) já foi lançado na planilha mãe?\n"
+            "Planilha → SharePoint: toda NF lançada na planilha mãe tem arquivo no SharePoint? "
+            "(pega NF digitada errada ou lançada sem ter sido expedida)"
         )
         info.setObjectName("hint")
         info.setWordWrap(True)
-        self.btn_audit = QPushButton("Conferir .txt → planilha base")
+        self.btn_audit = QPushButton("SharePoint → Planilha")
         self.btn_audit.setEnabled(False)
+        self.btn_audit_inv = QPushButton("Planilha → SharePoint")
+        self.btn_audit_inv.setEnabled(False)
+        audit_row = QHBoxLayout()
+        audit_row.addWidget(self.btn_audit, 1)
+        audit_row.addWidget(self.btn_audit_inv, 1)
         self.lbl_audit = QLabel("")
         self.lbl_audit.setObjectName("summary")
         self.lbl_audit.setWordWrap(True)
@@ -269,11 +308,12 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(10)
         lay.addWidget(info)
-        lay.addWidget(self.btn_audit)
+        lay.addLayout(audit_row)
         lay.addWidget(self.lbl_audit)
         lay.addWidget(self.table_audit, 1)
 
         self.btn_audit.clicked.connect(self.audit_requested.emit)
+        self.btn_audit_inv.clicked.connect(self.audit_inverse_requested.emit)
         return w
 
     # --------------------------------------------------- eventos UI -> sinais
@@ -286,6 +326,11 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Lista do SharePoint", "", "Texto (*.txt)")
         if path:
             self.txt_selected.emit(path)
+
+    def _pick_folder(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Pasta do SharePoint com as NFs", self.start_dir)
+        if path:
+            self.folder_selected.emit(path)
 
     def _pick_base(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -316,9 +361,10 @@ class MainWindow(QMainWindow):
         self.lbl_sap.setText(text)
         self.btn_sap_clear.setEnabled(loaded)
 
-    def set_txt_info(self, text: str, loaded: bool = True) -> None:
+    def set_txt_info(self, text: str, loaded: bool = True, can_refresh: bool = False) -> None:
         self.lbl_txt.setText(text)
         self.btn_txt_clear.setEnabled(loaded)
+        self.btn_folder_refresh.setEnabled(can_refresh)
 
     def set_base_info(self, text: str, loaded: bool) -> None:
         self.lbl_base.setText(text)
@@ -365,9 +411,17 @@ class MainWindow(QMainWindow):
 
     def set_export_enabled(self, enabled: bool) -> None:
         self.btn_export.setEnabled(enabled)
+        self.btn_copy.setEnabled(enabled)
 
     def set_audit_enabled(self, enabled: bool) -> None:
         self.btn_audit.setEnabled(enabled)
+        self.btn_audit_inv.setEnabled(enabled)
+
+    def copy_to_clipboard(self, text: str) -> None:
+        QApplication.clipboard().setText(text)
+
+    def show_status(self, msg: str) -> None:
+        self.statusBar().showMessage(msg, 6000)
 
     def set_summary(self, text: str) -> None:
         self.lbl_summary.setText(text)

@@ -16,6 +16,7 @@ def main() -> int:
     view = MainWindow()
     controller = MainController(view)  # noqa: F841 - mantém referência viva
     view.show()
+    controller.restore_session()  # recarrega os últimos arquivos usados
     return app.exec()
 
 
